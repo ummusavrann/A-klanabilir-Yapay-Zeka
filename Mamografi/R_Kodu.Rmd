@@ -1,0 +1,503 @@
+---
+title: "Mammography Veri Seti Üzerinde Sınıflandırma Modelleri ve Açıklanabilirlik Analizi"
+author: "Ümmü Savran"
+output:
+  pdf_document:
+    latex_engine: xelatex
+execute:
+  echo: false
+  warning: false
+---
+
+## Giriş
+
+Bu çalışmada, mamografi verilerinin sınıflandırılmasında istatistiksel ve makine öğrenmesi yöntemlerinin performansı incelenmiştir. Analizlerde, OpenML platformunda yer alan Mammography veri seti (OpenML ID: 310) kullanılmıştır. Veri seti, mamografi görüntülerinden elde edilmiş ve anonimleştirilmiş altı sayısal öznitelik (attr1–attr6) ile ikili bir hedef değişkenden oluşmaktadır. Hedef değişken, gözlemlerin ilgili sınıfa ait olup olmadığını gösterecek şekilde “0” ve “1” olarak kodlanmıştır.
+
+Çalışma kapsamında Lojistik Regresyon, Karar Ağacı ve Rastgele Orman sınıflandırma modelleri kurulmuş ve performansları karşılaştırılmıştır. Modeller karışıklık matrisi ve ilgili performans ölçütleri üzerinden değerlendirilmiş, değişkenlerin sınıflandırma üzerindeki etkileri ise DALEX paketi kullanılarak değişken önemliliği ve kısmi bağımlılık grafikleri (PDP) aracılığıyla incelenmiştir.
+
+
+## Veri Ön İşleme
+
+```{r, , results= 'hide', warning=FALSE, message=FALSE, echo=FALSE}
+# Gerekli Paketler
+library(OpenML)
+library(caret)
+library(randomForest)
+library(rpart)
+library(e1071)
+library(farff)
+library(smotefamily)
+library(dplyr)
+library(tibble)
+library(DALEX)
+library(tidyr)
+library(ggplot2)
+```
+
+
+```{r, warning=FALSE, message=FALSE, echo=FALSE}
+#  Mammography Dataset 
+
+mamm <- getOMLDataSet(310)
+df <- mamm$data
+
+str(df)
+
+# Orijinal sınıf: "-1" ve "1"
+df <- mamm$data
+
+df$class_factor <- factor(ifelse(df$class == "1", 1, 0),
+                          levels = c(0,1))
+
+df <- df[, c("attr1","attr2","attr3","attr4","attr5","attr6","class_factor")]
+
+names(df)
+
+# Sınıf dağılımı
+table(df$class_factor)
+
+```
+
+
+
+Mammography veri seti OpenML platformundan alınmış, hedef değişken ikili sınıflandırmaya uygun şekilde yeniden kodlanmış ve analiz yalnızca altı sürekli değişken üzerinden gerçekleştirilmiştir. Ayrıca sınıf dağılımı incelenerek veri yapısı değerlendirilmiştir.
+
+
+## Değişkenlerin Dağılım Grafikleri
+
+```{r, echo=FALSE, fig.width=14, fig.height=10}
+## Değişkenlerin Dağılımı
+
+num_vars <- c("attr1", "attr2", "attr3", "attr4", "attr5", "attr6")
+
+
+df_long <- df %>%
+  select(all_of(num_vars)) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = "variable",
+    values_to = "value"
+  )
+
+ggplot(df_long, aes(x = value)) +
+  geom_histogram(
+    bins = 30,
+    fill = "steelblue",
+    color = "white",
+    alpha = 0.7
+  ) +
+  facet_wrap(~ variable, scales = "free") +
+  labs(
+    title = "Mammography Veri Setinde Sayısal Değişken Dağılımları",
+    x = "Deger",
+    y = "Frekans"
+  ) +
+  theme_minimal(base_size = 14)
+
+```
+
+
+- Sürekli değişkenlerin frekans dağılımları, gözlemlerin çoğunlukla düşük değer aralıklarında yoğunlaştığını ve değişkenler arasında dağılım yapılarının farklılık gösterdiğini ortaya koymaktadır.
+
+
+
+```{r, echo=FALSE, fig.width=14, fig.height=10}
+ggplot(df, aes(x = class_factor)) +
+  geom_bar(fill = "#4C72B0", alpha = 0.8) +
+  labs(
+    title = "Mammography Veri Setinde Hedef Değişkenin Dağılımı",
+    x = "SınIf",
+    y = "Gözlem Sayısı"
+  ) +
+  scale_x_discrete(
+    labels = c("0" = "Negatif", "1" = "Pozitif")
+  ) +
+  theme_minimal(base_size = 14)
+
+
+```
+
+- Hedef değişkenin sınıf dağılımı incelendiğinde, negatif sınıfa ait gözlemlerin pozitif sınıfa kıyasla sayıca daha fazla olduğu görülmektedir.
+
+\newpage
+
+## Model Kurma
+
+### Train Test Bölme
+
+Veri seti, modellerin eğitimi ve performans değerlendirmesi amacıyla %80 eğitim (train) ve %20 test olacak şekilde rastgele olarak iki alt kümeye ayrılmıştır.
+
+```{r, echo=FALSE}
+# Train-Test
+set.seed(123)
+
+train_index <- createDataPartition(df$class_factor,
+                                   p = 0.8,
+                                   list = FALSE)
+
+train_data <- df[train_index, ]
+test_data  <- df[-train_index, ]
+
+
+predictors <- c("attr1", "attr2", "attr3",
+                "attr4", "attr5", "attr6")
+
+```
+
+### Lojistik Regresyon Modeli
+
+```{r, echo=FALSE}
+
+
+set.seed(123)
+log_model <- glm(
+  class_factor ~ .,
+  data   = train_data[, c(predictors, "class_factor")],
+  family = binomial
+)
+
+log_prob <- predict(log_model,
+                    newdata = test_data[, predictors],
+                    type = "response")
+
+log_pred <- factor(ifelse(log_prob > 0.5, 1, 0),
+                   levels = c(0, 1))
+
+cat("\n--- LOJİSTİK REGRESYON  ---\n")
+confusionMatrix(log_pred,
+                test_data$class_factor,
+                positive = "1")
+
+```
+
+-Lojistik Regresyon modeli yüksek bir genel doğruluk oranı (%97,99) elde etmesine rağmen, bu başarının ağırlıklı olarak çoğunluk sınıfının doğru sınıflandırılmasından kaynaklandığı görülmektedir. Negatif sınıf yüksek özgüllük (%99,59) ile ayırt edilirken, pozitif sınıfa ait duyarlılığın düşük (%30,77) kalması modelin azınlık sınıfını yakalama gücünün sınırlı olduğunu göstermektedir. Dengelenmiş doğruluk (%65,18) ve orta düzeyde Kappa katsayısı (0,41), sınıf dengesizliğinin model performansı üzerindeki etkisini açıkça ortaya koymaktadır.
+
+### Rassal Orman Modeli
+
+```{r, echo=FALSE}
+
+set.seed(123)
+
+rf_model <- randomForest(
+  class_factor ~ .,
+  data = train_data[, c(predictors, "class_factor")],
+  ntree = 500,
+  mtry  = 3,
+  importance = TRUE
+)
+
+rf_pred <- predict(rf_model,
+                   newdata = test_data[, predictors])
+
+cat("\n--- RASSAL ORMAN  ---\n")
+confusionMatrix(rf_pred,
+                test_data$class_factor,
+                positive = "1")
+```
+
+- Rastgele Orman modeli, yüksek doğruluk (%98,61) ile birlikte lojistik regresyona kıyasla azınlık sınıfında daha dengeli bir performans sergilemiştir. Pozitif sınıf için duyarlılığın artması (%53,85) ve yüksek özgüllük (%99,68), dengelenmiş doğruluk (%76,76) ve Kappa katsayısı (0,64) ile birlikte değerlendirildiğinde, modelin sınıf dengesizliği içeren veri setinde daha tutarlı sonuçlar ürettiğini göstermektedir.
+
+### Karak Ağacı Modeli
+
+```{r, echo=FALSE}
+
+tree_model <- rpart(
+  class_factor ~ .,
+  data   = train_data[, c(predictors, "class_factor")],
+  method = "class"
+)
+
+tree_pred <- predict(tree_model,
+                     newdata = test_data[, predictors],
+                     type = "class")
+
+cat("\n--- KARAR AĞACI  ---\n")
+confusionMatrix(tree_pred,
+                test_data$class_factor,
+                positive = "1")
+
+```
+
+- Karar Ağacı modeli yüksek doğruluk (%98,26) ve özgüllük (%99,68) üretmesine rağmen, düşük duyarlılık (%38,46) nedeniyle azınlık sınıfını sınırlı düzeyde yakalayabilmiştir. Dengelenmiş doğruluk (%69,07) ve Kappa katsayısı (0,50), modelin lojistik regresyona kıyasla daha iyi, ancak Rastgele Orman modeline göre daha zayıf bir performans sunduğunu göstermektedir.
+
+## Değişken Önemliliği
+
+
+Bu aşamada, eğitilen modellerin karar mekanizmalarının daha iyi anlaşılabilmesi amacıyla DALEX paketi kullanılarak açıklanabilirlik analizi gerçekleştirilmiştir. Öncelikle hedef değişken sayısal formata dönüştürülmüş ve her bir model için ayrı ayrı açıklayıcı nesneler (explainer) oluşturulmuştur. Ardından, permütasyon temelli değişken önemliliği yöntemi kullanılarak değişkenlerin model performansı üzerindeki etkileri hesaplanmıştır. Elde edilen sonuçlar, her bir model için değişken önem sıralamalarını ortaya koyarken, modeller arasında değişkenlerin göreli etkilerinin karşılaştırılmasına olanak sağlamıştır. Son olarak, değişken önemliliği grafikleri hem model bazında hem de karşılaştırmalı olarak görselleştirilmiştir.
+
+
+
+```{r, echo=FALSE, fig.width=14, fig.height=10}
+#Değişken önemliliği
+test_y_num <- as.numeric(as.character(test_data$class_factor))
+
+
+explainer_log <- explain(
+  model = log_model,
+  data  = test_data[, predictors],
+  y     = test_y_num,
+  label = "Lojistik Regresyon",
+  verbose = FALSE
+)
+
+explainer_rf <- explain(
+  model = rf_model,
+  data  = test_data[, predictors],
+  y     = test_y_num,
+  label = "Rastgele Orman",
+  verbose = FALSE
+)
+
+explainer_tree <- explain(
+  model = tree_model,
+  data  = test_data[, predictors],
+  y     = test_y_num,
+  label = "Karar Ağacı",
+  verbose = FALSE
+)
+
+set.seed(123)
+vip_log  <- model_parts(explainer_log,  type = "difference", B = 50)
+vip_rf   <- model_parts(explainer_rf,   type = "difference", B = 50)
+vip_tree <- model_parts(explainer_tree, type = "difference", B = 50)
+
+plot(vip_log) +
+  ggtitle("Değişken Önemi — Lojistik Regresyon")
+
+plot(vip_rf) +
+  ggtitle("Değişken Önemi — Rastgele Orman")
+
+plot(vip_tree) +
+  ggtitle("Değişken Önemi — Karar Ağacı")
+
+
+plot(vip_rf, vip_log, vip_tree) +
+  ggtitle("Değişken Önemi Karşılaştırması") +
+  labs(
+    subtitle = "Karar Agacı, Lojistik Regresyon ve Rastgele Orman modelleri için",
+    x = "Permütasyon sonrası AUC kaybı (1 − AUC)",
+    y = "Değişkenler"
+  )
+
+```
+
+- Değişken önemi analizi, modeller arasında belirgin farklılıklar olduğunu göstermektedir. Karar Ağacı modelinde attr5 değişkeni açık ara en yüksek AUC kaybına yol açarak modelin temel belirleyicisi konumundadır; diğer değişkenlerin katkısı oldukça sınırlıdır. Lojistik Regresyon modelinde değişken önemleri daha dengeli dağılmış olup özellikle attr4 ve attr3 öne çıkmaktadır. Rastgele Orman modelinde ise attr6 başta olmak üzere birden fazla değişkenin anlamlı katkı sunduğu, dolayısıyla modelin tek bir değişkene bağımlı kalmadan daha kararlı ve genellenebilir bir yapı sergilediği görülmektedir.
+
+
+```{r, echo=FALSE}
+## Model bazlı VIP - Top 5
+
+get_top_vars <- function(vip_obj, top_n = 5) {
+  
+  vip_df <- as.data.frame(vip_obj)
+  
+  loss_col <- intersect(names(vip_df),
+                        c("dropout_loss", "dropout", "loss"))[1]
+  
+  vip_df %>%
+    filter(!variable %in% c("_baseline_", "_full_model_")) %>%  # 🔴 KRİTİK
+    group_by(variable) %>%
+    summarise(mean_drop = mean(.data[[loss_col]], na.rm = TRUE),
+              .groups = "drop") %>%
+    arrange(desc(mean_drop)) %>%
+    slice_head(n = top_n) %>%
+    pull(variable)
+}
+
+vars_rf   <- get_top_vars(vip_rf,   top_n = 5)
+vars_log  <- get_top_vars(vip_log,  top_n = 5)
+vars_tree <- get_top_vars(vip_tree, top_n = 5)
+
+
+```
+
+
+
+```{r,echo=FALSE}
+
+# Değişkenlerin Birleşimi 
+
+important_vars <- sort(
+  setdiff(
+    unique(c(vars_rf, vars_log, vars_tree)),
+    c("_baseline_", "_full_model_")
+  )
+)
+
+```
+
+
+## Kısmi Bağımlılık Grafiği (PDP) 
+
+Bu bölümde, değişkenlerin hedef sınıf üzerindeki etkilerini daha ayrıntılı biçimde incelemek amacıyla Kısmi Bağımlılık Grafikleri (Partial Dependence Plots, PDP) kullanılmıştır. PDP’ler, ilgili değişkenin etkisini diğer tüm değişkenlerin etkileri ortalama alınarak gösteren açıklanabilirlik araçlarıdır. Bu sayede, her bir değişkenin model tahminleri üzerindeki yönü, biçimi ve şiddeti görselleştirilebilmektedir. Analiz kapsamında, her bir değişken için Lojistik Regresyon, Rastgele Orman ve Karar Ağacı modellerine ait PDP’ler karşılaştırmalı olarak sunulmuş ve modellerin aynı değişkene verdikleri tepkiler değerlendirilmiştir.
+
+
+```{r, echo=FALSE, fig.width=14, fig.height=10}
+important_vars <- c("attr1", "attr2", "attr3",
+                    "attr4", "attr5", "attr6")
+
+get_pdp <- function(var) { 
+  list( rf = model_profile(explainer_rf, variables = var, type = "partial"),
+        log = model_profile(explainer_log, variables = var, type = "partial"), 
+        tree = model_profile(explainer_tree, variables = var, type = "partial") ) }
+
+pdps <- get_pdp("attr1")
+
+
+plot(pdps$rf, pdps$log, pdps$tree, variables = "attr1") +
+  ggtitle(
+    "Kısmi Bağımlılık Grafiği (PDP) ",
+    subtitle = "Rastgele Orman • Lojistik Regresyon • Karar Ağacı"
+  ) +
+  labs(y = "Ortalama Tahmin Olasılığı", x = "attr1") +
+  scale_color_manual(
+    name = "Model",
+    values = c(
+      "Karar Ağacı" = "#2C7BE5",
+      "Lojistik Regresyon" = "#E5533D",
+      "Rastgele Orman" = "#3CB371"
+    )
+  ) +
+  theme_minimal(base_size = 14)
+```
+
+
+- Lojistik Regresyon modelinde attr1 arttıkça tahmin edilen olasılık belirgin biçimde artmaktadır. Rastgele Orman modelinde artış sınırlı kalırken, Karar Ağacı modelinde olasılık büyük ölçüde sabit seyretmektedir.
+
+
+
+```{r, echo=FALSE, fig.width=14, fig.height=10}
+pdps <- get_pdp("attr2")
+
+plot(pdps$rf, pdps$log, pdps$tree, variables = "attr2") +
+  ggtitle(
+    "Kısmi Bağımlılık Grafiği (PDP) ",
+    subtitle = "Rastgele Orman • Lojistik Regresyon • Karar Ağacı"
+  ) +
+  labs(y = "Ortalama Tahmin Olasılığı", x = "attr2") +
+  scale_color_manual(
+    name = "Model",
+    values = c(
+      "Karar Ağacı" = "#2C7BE5",
+      "Lojistik Regresyon" = "#E5533D",
+      "Rastgele Orman" = "#3CB371"
+    )
+  ) +
+  theme_minimal(base_size = 14)
+```
+
+
+- Lojistik Regresyon modelinde attr2 ile tahmin edilen olasılık arasında negatif yönlü bir ilişki gözlenmektedir. Rastgele Orman ve Karar Ağacı modellerinde ise olasılık değerleri daha sınırlı değişim göstermektedir.
+
+
+```{r, echo=FALSE, fig.width=14, fig.height=10}
+pdps <- get_pdp("attr3")
+
+plot(pdps$rf, pdps$log, pdps$tree, variables = "attr3") +
+  ggtitle(
+    "Kısmi Bağımlılık Grafiği (PDP) ",
+    subtitle = "Rastgele Orman • Lojistik Regresyon • Karar Ağacı"
+  ) +
+  labs(y = "Ortalama Tahmin Olasılığı", x = "attr3") +
+  scale_color_manual(
+    name = "Model",
+    values = c(
+      "Karar Ağacı" = "#2C7BE5",
+      "Lojistik Regresyon" = "#E5533D",
+      "Rastgele Orman" = "#3CB371"
+    )
+  ) +
+  theme_minimal(base_size = 14)
+```
+
+
+- Lojistik Regresyon modelinde attr3 arttıkça tahmin edilen olasılık hızlı biçimde azalmaktadır. Rastgele Orman modelinde orta ve yüksek değerlerde olasılık sabitlenirken, Karar Ağacı modelinde düşük ve durağan bir yapı gözlenmektedir.
+
+
+
+```{r, echo=FALSE, fig.width=14, fig.height=10}
+pdps <- get_pdp("attr4")
+
+plot(pdps$rf, pdps$log, pdps$tree, variables = "attr4") +
+  ggtitle(
+    "Kısmi Bağımlılık Grafiği (PDP) ",
+    subtitle = "Rastgele Orman • Lojistik Regresyon • Karar Ağacı"
+  ) +
+  labs(y = "Ortalama Tahmin Olasılığı", x = "attr4") +
+  scale_color_manual(
+    name = "Model",
+    values = c(
+      "Karar Ağacı" = "#2C7BE5",
+      "Lojistik Regresyon" = "#E5533D",
+      "Rastgele Orman" = "#3CB371"
+    )
+  ) +
+  theme_minimal(base_size = 14)
+```
+
+
+- attr4 değişkeni tüm modellerde tahmin edilen olasılığı artırıcı yönde etki göstermektedir. Bu artış Lojistik Regresyon modelinde daha belirgin, ağaç tabanlı modellerde ise daha kademelidir.
+
+
+
+```{r, echo=FALSE, fig.width=14, fig.height=10}
+pdps <- get_pdp("attr5")
+
+plot(pdps$rf, pdps$log, pdps$tree, variables = "attr5") +
+  ggtitle(
+    "Kısmi Bağımlılık Grafiği (PDP) ",
+    subtitle = "Rastgele Orman • Lojistik Regresyon • Karar Ağacı"
+  ) +
+  labs(y = "Ortalama Tahmin Olasılığı", x = "attr5") +
+  scale_color_manual(
+    name = "Model",
+    values = c(
+      "Karar Ağacı" = "#2C7BE5",
+      "Lojistik Regresyon" = "#E5533D",
+      "Rastgele Orman" = "#3CB371"
+    )
+  ) +
+  theme_minimal(base_size = 14)
+```
+
+
+- attr5 arttıkça Lojistik Regresyon ve Rastgele Orman modellerinde tahmin edilen olasılık düzenli biçimde artmaktadır. Karar Ağacı modelinde ise belirli bir seviyeden sonra olasılığın sabitlendiği görülmektedir.
+
+
+
+```{r, echo=FALSE, fig.width=14, fig.height=10}
+pdps <- get_pdp("attr6")
+
+plot(pdps$rf, pdps$log, pdps$tree, variables = "attr6") +
+  ggtitle(
+    "Kısmi Bağımlılık Grafiği (PDP) ",
+    subtitle = "Rastgele Orman • Lojistik Regresyon • Karar Ağacı"
+  ) +
+  labs(y = "Ortalama Tahmin Olasılığı", x = "attr6") +
+  scale_color_manual(
+    name = "Model",
+    values = c(
+      "Karar Ağacı" = "#2C7BE5",
+      "Lojistik Regresyon" = "#E5533D",
+      "Rastgele Orman" = "#3CB371"
+    )
+  ) +
+  theme_minimal(base_size = 14)
+```
+
+
+- Rastgele Orman modelinde attr6 için eşik temelli ve doğrusal olmayan bir artış gözlenmektedir. Lojistik Regresyon modelinde etki daha düşük eğimli iken, Karar Ağacı modelinde olasılık genel olarak sabit kalmaktadır.
+
+
+## Sonuç
+
+
+Bu çalışmada, Mammography veri seti kullanılarak ikili bir sınıflandırma problemi ele alınmış ve hedef değişkenin tahmin edilmesinde Lojistik Regresyon, Karar Ağacı ve Rastgele Orman modelleri uygulanmıştır. Modellerin performansları karşılaştırılmış; ayrıca model karar süreçlerinin daha iyi anlaşılabilmesi amacıyla değişken önemliliği (VIP) ve Kısmi Bağımlılık Grafikleri (PDP) aracılığıyla açıklanabilirlik analizi gerçekleştirilmiştir.
+
+Elde edilen sonuçlar, modellerin aynı veri seti üzerinde farklı karar mekanizmaları geliştirdiğini göstermektedir. Lojistik Regresyon modeli, bazı değişkenlerde (özellikle attr1, attr4 ve attr5) tahmin olasılığı ile belirgin ve doğrusal ilişkiler kurarken; Rastgele Orman modeli bu değişkenlerde daha esnek, doğrusal olmayan ve eşik temelli tepkiler sergilemiştir. Karar Ağacı modeli ise çoğu değişkende daha sınırlı ve parçalı bir etki göstermiştir.
+
+Değişken önemliliği analizleri, belirli değişkenlerin modeller arasında ortak biçimde öne çıktığını, ancak önem derecelerinin model türüne bağlı olarak değiştiğini ortaya koymuştur. PDP analizleri ise bu değişkenlerin hedef sınıf üzerindeki etkilerinin yalnızca yönünü değil, aynı zamanda etkinin biçimini ve şiddetini de açıkça görselleştirmiştir.
+
+Genel olarak, çalışma sonuçları ağaç tabanlı modellerin doğrusal olmayan yapıları yakalama konusunda avantajlı olduğunu, buna karşın Lojistik Regresyon modelinin daha yorumlanabilir ve düzenli ilişkiler sunduğunu göstermektedir. Bu bağlamda, yalnızca performans ölçütlerine değil, model açıklanabilirliğine de odaklanmanın sınıflandırma problemlerinde önemli olduğu görülmektedir.
+
+

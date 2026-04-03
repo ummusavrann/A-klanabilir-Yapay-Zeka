@@ -1,0 +1,260 @@
+---
+title: "Çelik Levha Hataları Veri Seti Analizi ve LIME Fidelity İncelemesi"
+author: Ümmü Savran
+format: 
+ pdf:
+    pdf-engine: xelatex
+editor: visual
+---
+
+## 1. GİRİŞ
+
+Günümüzde makine öğrenmesi modelleri, üretim hatlarındaki hataların tespiti ve kalite kontrol süreçlerinde yüksek doğruluk oranları sunmaları nedeniyle yaygın olarak tercih edilmektedir. Ancak, özellikle topluluk öğrenme (ensemble) temelli algoritmaların karar verme süreçleri, yüksek karmaşıklıklarından dolayı genellikle doğrudan yorumlanamamaktadır. Karar mekanizmalarının bu "kara kutu" doğası, modelin ürettiği sonuçların denetlenebilirliğini kısıtlamakta ve özellikle hata payının düşük olması gereken endüstriyel alanlarda güvenilirlik sorunlarını beraberinde getirmektedir.
+
+Bu problemin aşılması adına geliştirilen Açıklanabilir Yapay Zeka (XAI) yöntemleri, modellerin tahmin süreçlerini daha şeffaf hale getirmeyi hedeflemektedir. Bu çalışma kapsamında, çelik levha üretimindeki hata türlerini içeren "Steel Plates Faults" veri seti üzerinden "Stains" (Leke) sınıfının tahmini için bir Random Forest modeli oluşturulmuştur.
+
+Modelin karar alma sürecini yerel ölçekte analiz etmek amacıyla LIME (Local Interpretable Model-Agnostic Explanations) yöntemi uygulanmıştır. Çalışmanın ana eksenini, LIME yöntemiyle elde edilen yerel açıklamaların fidelity (sadakat) değerlerini incelemek ve bu açıklamaların ana modelin davranışlarını ne derece doğrulukla temsil ettiğini analiz etmek oluşturmaktadır.
+
+## 2. VERİ SETİ VE YÖNTEM 
+
+### 2.1. Veri Setinin Tanıtımı ve Betimsel İstatistikler
+
+Bu çalışmada kullanılan "Steel Plates Faults" veri seti, çelik levhaların yüzeylerinde meydana gelen farklı hata türlerini ve bu hatalara ilişkin fiziksel ölçümleri içermektedir. Veri seti toplam 1941 gözlemden ve 34 değişkenden oluşmaktadır. Analiz kapsamında, hedef değişken olarak "Stains" (Leke) hata türü seçilmiştir.
+
+
+
+
+```{r, echo= FALSE, results= 'hide', warning=FALSE,include=FALSE}
+#Gerekli kütüphanelerin yüklenmesi:
+library(caret)
+library(randomForest)
+library(lime)
+library(dplyr)
+library(ggplot2)
+library(DALEX)
+library(DALEXtra)
+set.seed(123)
+
+
+```
+
+```{r, echo= FALSE, results= 'hide', warning=FALSE, include=FALSE}
+# Veri seti
+library(readr)
+faults <- read_csv("C:/Users/Lenovo/Downloads/faults.csv")
+faults$Stains <- as.factor(faults$Stains)
+
+# Veri yapısı
+str(faults)
+summary(faults)
+table(faults$Stains)
+colSums(is.na(faults))
+```
+
+Veri setine ilişkin temel bulgular aşağıda özetlenmiştir:
+
+- Eksik Veri Analizi: Yapılan incelemeler sonucunda veri setinde herhangi bir eksik değer (NA) saptanmamıştır. Bu durum, veri temizliği aşamasında ekstra bir doldurma veya silme işlemi gerektirmemiştir.
+
+- Değişken Yapısı: Hedef değişken olan "Stains" kategorik (faktör) yapıda olup, diğer 27 değişken sayısal (nümerik) özelliktedir.
+
+- Sınıf Dağılımı: Hedef değişkenin sınıfları arasında belirgin bir dengesizlik mevcuttur. "0" sınıfı veri setinin büyük çoğunluğunu oluştururken, "1" sınıfı (Stains hatası olan gözlemler) oldukça düşük bir frekansa sahiptir. 
+
+#### Hedef Değişkenin Dağılımı
+
+```{r, echo= FALSE, warning=FALSE}
+ggplot(faults, aes(x = Stains, fill = Stains)) +
+  geom_bar() +
+  labs(
+    title = "Stains Değişken Dağılımı",
+    x = "Stains",
+    y = "Gözlem Sayısı"
+  ) +
+  theme_minimal(base_size = 14) +
+  scale_fill_brewer(palette = "Set2")
+
+```
+
+
+#### Nümerik Değişkenlerin Dağılımı:
+
+```{r, echo=FALSE,fig.width=14, fig.height=10, warning=FALSE}
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+num_vars <- faults %>% select(where(is.numeric))
+num_vars_long <- num_vars %>% 
+  pivot_longer(everything(), names_to = "Feature", values_to = "Value")
+
+# 1. grup
+selected_features1 <- names(num_vars)[1:10]
+ggplot(filter(num_vars_long, Feature %in% selected_features1),
+       aes(x = Value)) +
+  geom_histogram(bins = 20, fill = "#56B4E9", color = "white") +
+  facet_wrap(~Feature, scales = "free") +
+  labs(title = "Sayısal Özelliklerin Dağılımları") +
+  theme_minimal(base_size = 12)
+
+```
+
+
+
+```{r, echo=FALSE,fig.width=14, fig.height=10, warning=FALSE}
+# 2. grup
+selected_features2 <- names(num_vars)[11:20]
+ggplot(filter(num_vars_long, Feature %in% selected_features2),
+       aes(x = Value)) +
+  geom_histogram(bins = 20, fill = "#56B4E9", color = "white") +
+  facet_wrap(~Feature, scales = "free") +
+  labs(title = "Sayısal Özelliklerin Dağılımları") +
+  theme_minimal(base_size = 12)
+```
+
+
+
+```{r, echo=FALSE,fig.width=14, fig.height=10, warning=FALSE}
+# 3. grup
+selected_features3 <- names(num_vars)[21:ncol(num_vars)]
+ggplot(filter(num_vars_long, Feature %in% selected_features3),
+       aes(x = Value)) +
+  geom_histogram(bins = 20, fill = "#56B4E9", color = "white") +
+  facet_wrap(~Feature, scales = "free") +
+  labs(title = "Sayısal Özelliklerin Dağılımları") +
+  theme_minimal(base_size = 12)
+
+```
+
+
+### 2.2. Kullanılan Yöntemler
+
+#### 2.2.1. Random Forest (Rastgele Orman)
+
+Sınıflandırma performansının yüksek olması ve aşırı öğrenmeye (overfitting) karşı dirençli yapısı nedeniyle tercih edilen Random Forest, çok sayıda karar ağacının birleşiminden oluşan bir topluluk öğrenme algoritmasıdır. Çalışmada, tüm değişkenler kullanılarak "Stains" sınıfını tahmin eden temel bir model oluşturulmuştur.
+
+
+
+```{r, echo= FALSE, include=FALSE}
+rf_model <- randomForest(Stains ~ ., data = faults)
+print(rf_model)
+```
+
+
+#### 2.2.2. LIME ve Fidelity (Sadakat) Analizi
+
+Modelin tahminlerini yerel düzeyde açıklamak için LIME yöntemi kullanılmıştır. LIME, karmaşık bir modelin tamamını açıklamak yerine, her bir gözlemin etrafında daha basit ve yorumlanabilir doğrusal modeller kurmaktadır.
+
+
+```{r, echo= FALSE, include=FALSE, results= 'hide', warning=FALSE }
+# LİME Model
+
+faults_rf_exp <- DALEX::explain(
+  model = rf_model,
+  data = faults[, -which(names(faults) == "Stains")],
+  y = faults$Stains == "yes",
+  label = "Random Forest"
+)
+```
+
+```{r, echo= FALSE, results= 'hide', warning=FALSE, include=FALSE}
+model_type.dalex_explainer <- DALEXtra::model_type.dalex_explainer
+predict_model.dalex_explainer <- DALEXtra::predict_model.dalex_explainer
+
+```
+
+```{r, echo= FALSE, results= 'hide', warning=FALSE,include=FALSE}
+lime_results <- list()
+
+for (i in 1:nrow(faults)) {
+  obs <- faults[i, -which(names(faults) == "Stains")]
+  lime_i <- predict_surrogate(
+    explainer = faults_rf_exp,
+    new_observation = obs,
+    n_features = 3,
+    n_permutations = 500,
+    type = "lime"
+  )
+  # Her gözlem için ortalama model_r2 alıyoruz
+  lime_results[[i]] <- data.frame(
+    Observation = i,
+    model_r2 = mean(lime_i$model_r2)
+  )
+}
+
+# Tüm fidelity sonuçlarını birleştir
+fidelity_df <- do.call(rbind, lime_results)
+
+```
+
+
+
+
+```{r, echo= FALSE, fig.width=14, fig.height=10}
+# Fidelity Dağılım Grafiği
+# 1️⃣ Histogram
+ggplot(fidelity_df, aes(x = model_r2)) +
+  geom_histogram(bins = 20, fill = "#0072B2", color = "white", alpha = 0.8) +
+  geom_text(
+    stat = "bin", 
+    aes(label = ..count..), 
+    vjust = -0.5,       
+    size = 3
+  ) +
+  labs(
+    title = "LIME Acıklamalarının Fidelity (R²) Dağılımı",
+    x = "Fidelity (model_r2)",
+    y = "Gozlem Sayısı"
+  ) +
+  theme_minimal(base_size = 14)
+
+```
+
+
+Fidelity dağılım grafiği incelendiğinde, gözlemlerin büyük bir kısmının düşük fidelity değerlerine sahip olduğu görülmektedir. Bu durum, LIME tarafından oluşturulan yerel açıklama modellerinin birçok gözlem için Random Forest modelini sınırlı düzeyde temsil ettiğini göstermektedir. Bununla birlikte bazı gözlemler için daha yüksek fidelity değerleri elde edilmiş olup, bu durum LIME açıklamalarının bu gözlemler için daha güvenilir olduğunu göstermektedir.
+
+
+```{r, echo= FALSE, fig.width=14, fig.height=10}
+#En yüksek Fidelity Değere Sahip Olan Gözlemler:
+
+
+library(dplyr)
+library(ggplot2)
+
+# En yüksek 10 fidelity'yi al
+best_fidelities <- fidelity_df %>%
+  arrange(desc(model_r2)) %>%
+  head(10)
+
+# Veri tipi kontrolü / dönüştürme
+best_fidelities$Observation <- as.factor(best_fidelities$Observation)
+best_fidelities$model_r2 <- as.numeric(best_fidelities$model_r2)
+
+ggplot(best_fidelities, aes(x = Observation, y = model_r2, fill = model_r2)) +
+  geom_col() +  # geom_col() = stat="identity"
+  geom_text(aes(label = round(model_r2, 3)), vjust = -0.5, size = 4) +
+  labs(
+    title = "En Yuksek Fidelity'ye Sahip Gozlemler",
+    x = "Gozlem No",
+    y = "Fidelity (model_r2)"
+  ) +
+  theme_minimal(base_size = 14) +
+  scale_fill_gradient(low = "#56B4E9", high = "#0072B2")
+
+
+```
+
+Grafikte en yüksek fidelity değerine sahip olan 10 gözlem gösterilmektedir. Bu gözlemler için LIME tarafından oluşturulan yerel modellerin Random Forest modelini daha iyi temsil ettiği söylenebilir. En yüksek fidelity değeri yaklaşık 0.66 olup, bu gözlem için elde edilen açıklamaların görece daha güvenilir olduğu ifade edilebilir.
+
+## 3. BULGULAR VE TARTIŞMA
+
+### 3.1. Model Performansı ve Güvenilirlik
+
+Random Forest modeli yüksek tahmin başarısı gösterse de topluluk öğrenme yapısı gereği "kara kutu" niteliğindedir. Analizler, global düzeydeki başarının her gözlem için aynı seviyede yerel açıklanabilirlik sağlamadığını ortaya koymuştur.
+
+### 3.2. Fidelity (Sadakat) Analizi
+
+LIME yönteminden elde edilen $R^2$ (fidelity) değerleri, yerel açıklamaların güvenilirliğini göstermektedir:Düşük Sadakat ($R^2 < 0.1$): Gözlemlerin çoğunda sadakat düşüktür. Bu durum, modelin bu bölgelerde doğrusal olmayan karmaşık kararlar verdiğini ve yerel açıklamaların sınırlı bir güvenilirliğe sahip olduğunu kanıtlamaktadır.Yüksek Sadakat ($0.4 - 0.6$): Belirli gözlemlerde sadakat oranının yükselmesi, modelin bu alanlarda daha istikrarlı ve yorumlanabilir bir mekanizmayla çalıştığına işaret etmektedir.
+
+## 4. SONUÇ
+
+Bu çalışmada, "Steel Plates Faults" veri seti üzerinde Random Forest modelinin yerel açıklanabilirliği LIME yöntemi ve fidelity ölçütü üzerinden incelenmiştir. Yapılan analizler sonucunda; açıklanabilirliğin gözlem bazında değişkenlik gösterdiği ve modelin bazı kararlarında şeffaf bir yapı sunarken, bazı bölgelerde "kara kutu" özelliğini koruduğu tespit edilmiştir.Özellikle elde edilen düşük fidelity ($R^2 < 0.1$) değerleri, yüksek boyutlu endüstriyel veri setlerinde yerel doğrusal vekil modellerin (LIME) her durumda yeterli olmadığını kanıtlamaktadır.
